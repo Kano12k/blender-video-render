@@ -1,0 +1,64 @@
+name: Render 20s Blender Video (4 Parallel Chunks)
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: "Cycles samples per frame (16-64 recommended for CPU)"
+        required: false
+        default: "32"
+      fps:
+        description: "Frames per second (12 for fast, 24 for smooth)"
+        required: false
+        default: "24"
+
+jobs:
+  render-chunk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [1, 2, 3, 4]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blender and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          sudo snap install blender --classic
+          blender --version
+
+      - name: Render 5-second chunk ${{ matrix.chunk }}
+        run: |
+          blender --background \
+            --python render_scene.py \
+            -- \
+            --chunk ${{ matrix.chunk }} \
+            --samples ${{ github.event.inputs.samples || '32' }} \
+            --fps ${{ github.event.inputs.fps || '24' }}
+
+      - name: Encode frames to MP4 with FFmpeg
+        run: |
+          FPS="${{ github.event.inputs.fps || '24' }}"
+          START_FRAME=$(( ( ${{ matrix.chunk }} - 1 ) * ( 5 * FPS ) + 1 ))
+          ffmpeg -y \
+            -framerate "$FPS" \
+            -start_number "$START_FRAME" \
+            -i "output/chunk_${{ matrix.chunk }}/frame_%04d.png" \
+            -c:v libx264 \
+            -pix_fmt yuv420p \
+            -crf 20 \
+            -preset medium \
+            "output/chunk_${{ matrix.chunk }}.mp4"
+
+      - name: Upload MP4 chunk artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: chunk_${{ matrix.chunk }}_mp4
+          path: output/chunk_${{ matrix.chunk }}.mp4
+          archive: false
+          if-no-files-found: error
